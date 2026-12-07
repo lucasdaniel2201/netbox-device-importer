@@ -20,6 +20,10 @@ dist/
 # Estado da ferramenta Command Code (config local / historico de comandos)
 .commandcode/
 
+# Documentos internos de handoff e rascunhos (nao devem ir para o repositorio publico)
+docs/dev-handoff.md
+docs/linkedin-post.md
+
 # Logos de clientes e parceiros: material de apoio local, nao faz parte do app
 # (o app usa app/assets/lk_white.png). Fora do repositorio publico de proposito.
 logos-howbe/

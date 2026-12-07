@@ -63,6 +63,8 @@ pythonw run_app.py
 
 Dependências: `openpyxl`, `requests`, `PySide6` (`requirements.txt`).
 
+Veja também [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) e o [Código de Conduta](CODE_OF_CONDUCT.md).
+
 Para o lint (o CI roda exatamente este comando):
 
 ```powershell
