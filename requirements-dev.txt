@@ -1,2 +1,2 @@
 # Dependencias de desenvolvimento (nao entram no executavel).
-ruff==0.16.9
+ruff==0.17.6
