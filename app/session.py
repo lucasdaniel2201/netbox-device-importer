@@ -1,8 +1,12 @@
 """Sessao unica com o NetBox, executada em thread dedicada.
 
-O `SessionWorker` e dono de um unico `NetBoxClient` (e da sua sessao HTTP): conectar,
-descobrir o ambiente e (mais adiante) importar acontecem todos na mesma thread e
-reusam a mesma sessao - sem reconectar entre etapas.
+O `WebSession` e dono de um unico `NetBoxClient` (e da sua sessao HTTP): conectar,
+descobrir o ambiente e importar acontecem todos na mesma thread e reusam a mesma
+sessao - sem reconectar entre etapas.
+
+Antes era um `QObject` com sinais Qt; agora e uma classe pura que emite eventos por
+um sink (`_emit`), consumido pela ponte web (`app/web_api.py`) ou, nos testes, por
+um coletor em memoria. A logica das operacoes nao mudou.
 
 O worker nunca grava o token: ele existe so em memoria aqui. Quando o app guarda o
 token entre execucoes, quem cuida disso e `app/credentials.py` (DPAPI no Windows,
@@ -11,11 +15,13 @@ chaveiro ou arquivo 0600 fora dele).
 
 from __future__ import annotations
 
+import queue
 import sys
+import threading
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-
-from PySide6.QtCore import QObject, Signal, Slot
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -38,53 +44,31 @@ def first_problem(snapshot: dict) -> str:
     return f"Nao foi possivel ler nada do NetBox. {errors[0]}{extra}"
 
 
-class SessionWorker(QObject):
-    # Sinais de requisicao: emitidos pela UI (main thread) e executados na
-    # thread da sessao via conexao enfileirada.
-    request_connect = Signal(str, str, bool)  # url, token, verificar certificado
-    request_discover = Signal()
-    request_save_snapshot = Signal(str)
-    request_provision = Signal(object)  # lista de Reference a criar
-    request_import = Signal(object)  # ImportPlan
-    request_import_links = Signal(object)  # LinkPlan
-    request_device_inventory = Signal()
-    request_cancel = Signal()
-    request_logout = Signal()
+class WebSession:
+    """Operacoes de sessao/importacao, sem dependencia de interface.
 
-    connected = Signal(dict)  # fotografia do ambiente
-    connect_failed = Signal(str)
-    discovered = Signal(dict)
-    discover_failed = Signal(str)
-    snapshot_saved = Signal(str)
-    snapshot_failed = Signal(str)
-    provision_done = Signal(dict)
-    provision_failed = Signal(str)
-    progress = Signal(int, int, str, str)  # indice, total, device, status
-    import_done = Signal(dict)
-    import_failed = Signal(str)
-    links_progress = Signal(int, int, str, str)
-    links_done = Signal(dict)
-    links_failed = Signal(str)
-    discovery_progress = Signal(str)  # etapa legivel, para a tela de carregamento
-    device_inventory_ready = Signal(dict)  # inventario de devices (fluxo de links)
-    log = Signal(str)
-    disconnected = Signal()
+    Os pedidos da UI chegam como chamadas diretas (a thread dedicada e de
+    `SessionThread`); os resultados saem como eventos pelo sink. Nomes de evento:
+    `connected`, `connect_failed`, `discovered`, `discover_failed`,
+    `snapshot_saved`, `snapshot_failed`, `provision_done`, `provision_failed`,
+    `progress`, `import_done`, `import_failed`, `links_progress`, `links_done`,
+    `links_failed`, `discovery_progress`, `device_inventory_ready`, `log` e
+    `disconnected` - os mesmos dos sinais Qt anteriores.
+    """
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, emit: Callable[[str, Any], None] | None = None) -> None:
+        self._emit_cb = emit
+        # Sem sink (testes unitarios antigos), os eventos ficam registrados aqui.
+        self.events: list[tuple[str, Any]] = []
         self._client: NetBoxClient | None = None
         self._snapshot: dict | None = None
         self._cancel = False
 
-        self.request_connect.connect(self.connect_netbox)
-        self.request_discover.connect(self.discover)
-        self.request_save_snapshot.connect(self.save_snapshot)
-        self.request_provision.connect(self.provision_references)
-        self.request_import.connect(self.run_import)
-        self.request_import_links.connect(self.run_links_import)
-        self.request_device_inventory.connect(self.load_device_inventory)
-        self.request_cancel.connect(self.cancel)
-        self.request_logout.connect(self.logout)
+    def _emit(self, name: str, payload: Any = None) -> None:
+        if self._emit_cb is not None:
+            self._emit_cb(name, payload)
+        else:
+            self.events.append((name, payload))
 
     # ------------------------------------------------------------------ estado
     @property
@@ -95,26 +79,24 @@ class SessionWorker(QObject):
     def snapshot(self) -> dict | None:
         return self._snapshot
 
-    # ------------------------------------------------------------ acoes (slots)
+    # ------------------------------------------------------------------ acoes
     def _connect_and_discover(self, url: str, token: str, verify_tls: bool):
         client = NetBoxClient(url, token, verify_tls=verify_tls)
         try:
             snapshot = provision.discover(
                 client,
-                progress=self.discovery_progress.emit,
+                progress=lambda texto: self._emit("discovery_progress", texto),
                 with_devices=False,
             )
         except Exception:
             client.close()
             raise
         return client, snapshot
-
-    @Slot(str, str, bool)
     def connect_netbox(self, url: str, token: str, verify_tls: bool) -> None:
         try:
             client, snapshot = self._connect_and_discover(url, token, verify_tls)
         except Exception as exc:
-            self.connect_failed.emit(str(exc))
+            self._emit("connect_failed", str(exc))
             return
 
         # Certificado autoassinado (comum quando o acesso e por IP interno): tenta
@@ -125,36 +107,34 @@ class SessionWorker(QObject):
             try:
                 client, snapshot = self._connect_and_discover(url, token, False)
             except Exception as exc:
-                self.connect_failed.emit(str(exc))
+                self._emit("connect_failed", str(exc))
                 return
 
         if not provision.has_environment(snapshot):
             client.close()
-            self.connect_failed.emit(first_problem(snapshot))
+            self._emit("connect_failed", first_problem(snapshot))
             return
 
         self._client = client
         self._snapshot = snapshot
-        self.log.emit(
+        self._emit("log",
             f"Conectado em {client.base_url} (autenticacao: {client.token_scheme})."
         )
-        self.connected.emit(snapshot)
-
-    @Slot()
+        self._emit("connected", snapshot)
     def discover(self) -> None:
         client = self._client
         if client is None:
-            self.discover_failed.emit("Nao ha sessao conectada.")
+            self._emit("discover_failed", "Nao ha sessao conectada.")
             return
         anterior = self._snapshot or {}
         try:
             snapshot = provision.discover(
                 client,
-                progress=self.discovery_progress.emit,
+                progress=lambda texto: self._emit("discovery_progress", texto),
                 with_devices=False,
             )
         except Exception as exc:
-            self.discover_failed.emit(f"Falha ao consultar o ambiente: {exc}")
+            self._emit("discover_failed", f"Falha ao consultar o ambiente: {exc}")
             return
 
         # O inventario de devices custa segundos e muda pouco: um "Atualizar" do
@@ -166,9 +146,7 @@ class SessionWorker(QObject):
                 snapshot["inventory_error"] = anterior["inventory_error"]
 
         self._snapshot = snapshot
-        self.discovered.emit(snapshot)
-
-    @Slot()
+        self._emit("discovered", snapshot)
     def load_device_inventory(self) -> None:
         """Busca o inventario de devices quando o fluxo de links precisa dele.
 
@@ -180,33 +158,30 @@ class SessionWorker(QObject):
         if client is None or snapshot is None:
             return
         if snapshot.get("inventory_ready"):
-            self.device_inventory_ready.emit(snapshot)
+            self._emit("device_inventory_ready", snapshot)
             return
         provision.fetch_device_inventory(
-            client, snapshot, progress=self.discovery_progress.emit
+            client, snapshot,
+            progress=lambda texto: self._emit("discovery_progress", texto),
         )
-        self.device_inventory_ready.emit(snapshot)
-
-    @Slot(str)
+        self._emit("device_inventory_ready", snapshot)
     def save_snapshot(self, path: str) -> None:
         snapshot = self._snapshot
         if snapshot is None:
-            self.snapshot_failed.emit("Nada para salvar: ambiente ainda nao consultado.")
+            self._emit("snapshot_failed", "Nada para salvar: ambiente ainda nao consultado.")
             return
         try:
             destination = provision.save_snapshot(snapshot, path)
         except Exception as exc:
-            self.snapshot_failed.emit(f"Nao foi possivel salvar o schema: {exc}")
+            self._emit("snapshot_failed", f"Nao foi possivel salvar o schema: {exc}")
             return
-        self.snapshot_saved.emit(str(destination))
-
-    @Slot(object)
+        self._emit("snapshot_saved", str(destination))
     def provision_references(self, references: list) -> None:
         """Cria as referencias que faltam. Fabricantes antes dos device-types."""
         client = self._client
         snapshot = self._snapshot
         if client is None or snapshot is None:
-            self.provision_failed.emit("Sessao desconectada. Conecte novamente.")
+            self._emit("provision_failed", "Sessao desconectada. Conecte novamente.")
             return
 
         fabricantes = [ref for ref in references if ref.kind == "manufacturer"]
@@ -225,7 +200,7 @@ class SessionWorker(QObject):
                     snapshot, "manufacturers", ref.manufacturer_name
                 )
                 if manufacturer_id is None:
-                    self.provision_failed.emit(
+                    self._emit("provision_failed",
                         f"Fabricante '{ref.manufacturer_name}' nao encontrado. "
                         "Crie-o antes de repetir."
                     )
@@ -237,10 +212,10 @@ class SessionWorker(QObject):
             if tipos:
                 provision.refresh_reference_objects(client, snapshot, ("device_types",))
         except Exception as exc:
-            self.provision_failed.emit(f"Falha ao criar referencia: {exc}")
+            self._emit("provision_failed", f"Falha ao criar referencia: {exc}")
             return
 
-        self.provision_done.emit({"created": criados, "snapshot": snapshot})
+        self._emit("provision_done", {"created": criados, "snapshot": snapshot})
 
     def _apply_network(
         self, client, device, device_id: int | None
@@ -314,16 +289,14 @@ class SessionWorker(QObject):
         except Exception:
             return None
         return existentes[0].get("id") if existentes else None
-
-    @Slot(object)
     def run_import(self, plan) -> None:
         """Executa o plano, device a device, gravando o relatorio no fim."""
         client = self._client
         if client is None:
-            self.import_failed.emit("Sessao desconectada. Conecte novamente.")
+            self._emit("import_failed", "Sessao desconectada. Conecte novamente.")
             return
         if not plan.can_import:
-            self.import_failed.emit(
+            self._emit("import_failed",
                 "O plano ainda tem pendencias (referencias a criar ou linhas com erro)."
             )
             return
@@ -381,7 +354,7 @@ class SessionWorker(QObject):
                 }
             )
             linhas_log.append(f"{status:<8} | {device.name} | {message}")
-            self.progress.emit(indice, total, device.name, status)
+            self._emit("progress", {"index": indice, "total": total, "name": device.name, "status": status})
 
         # Alguns erros vao no resumo: assim a tela mostra a causa sem abrir o JSON.
         amostras_erro = [
@@ -419,14 +392,14 @@ class SessionWorker(QObject):
         try:
             paths = reports.write_reports(timestamp, summary, resultados, linhas_log)
         except Exception as exc:
-            self.import_failed.emit(f"Falha ao salvar os relatorios: {exc}")
+            self._emit("import_failed", f"Falha ao salvar os relatorios: {exc}")
             return
 
         summary["report_paths"] = {key: str(value) for key, value in paths.items()}
         # Resultado por linha para a tela de resumo: o relatorio ja foi gravado,
         # entao isso nao altera o arquivo nem o contrato dele.
         summary["results"] = resultados
-        self.import_done.emit(summary)
+        self._emit("import_done", summary)
 
     def _ensure_device(self, client, row) -> tuple[dict | None, str, list[str]]:
         """Device da linha: acha no site ou **cria** (com fabricante e device-type).
@@ -607,16 +580,14 @@ class SessionWorker(QObject):
             if str(item.get("name") or "").casefold() == (name or "").casefold():
                 return item.get("id")
         return None
-
-    @Slot(object)
     def run_links_import(self, plan) -> None:
         """Executa o plano de links, linha a linha, gravando o relatorio no fim."""
         client = self._client
         if client is None:
-            self.links_failed.emit("Sessao desconectada. Conecte novamente.")
+            self._emit("links_failed", "Sessao desconectada. Conecte novamente.")
             return
         if not plan.can_import:
-            self.links_failed.emit(
+            self._emit("links_failed",
                 "O plano de links ainda tem pendencias (linhas com erro ou campo "
                 "obrigatorio do NetBox sem valor)."
             )
@@ -672,7 +643,10 @@ class SessionWorker(QObject):
             linhas_log.append(
                 f"{status:<8} | {row.site} | {row.link_ip} | {message}"
             )
-            self.links_progress.emit(indice, total, f"{row.device} {row.link_ip}", status)
+            self._emit(
+                "links_progress",
+                {"index": indice, "total": total, "name": f"{row.device} {row.link_ip}", "status": status},
+            )
 
         amostras_erro = [
             {"name": f"{item['site']} ({item['link_ip']})", "message": item["message"]}
@@ -717,21 +691,69 @@ class SessionWorker(QObject):
                 fieldnames=reports.LINK_RESULT_FIELDS,
             )
         except Exception as exc:
-            self.links_failed.emit(f"Falha ao salvar os relatorios: {exc}")
+            self._emit("links_failed", f"Falha ao salvar os relatorios: {exc}")
             return
 
         summary["report_paths"] = {key: str(value) for key, value in paths.items()}
         summary["results"] = resultados
-        self.links_done.emit(summary)
+        self._emit("links_done", summary)
 
-    @Slot()
     def cancel(self) -> None:
         self._cancel = True
 
-    @Slot()
     def logout(self) -> None:
         if self._client is not None:
             self._client.close()
         self._client = None
         self._snapshot = None
-        self.disconnected.emit()
+        self._emit("disconnected")
+
+
+# Nome antigo (QObject/Sinais): mantido como alias para nao obrigar quem ja
+# importa `SessionWorker` a mudar junto. O codigo novo usa `WebSession`.
+SessionWorker = WebSession
+
+
+class SessionThread:
+    """Thread dedicada da sessao, com fila de pedidos (o lugar do QThread).
+
+    A UI chama `submit(metodo, *args)` e segue; os metodos rodam um de cada vez,
+    na mesma thread e sobre o mesmo `WebSession` - exatamente a conexao
+    enfileirada que os sinais Qt garantiam.
+    """
+
+    def __init__(self, session: WebSession) -> None:
+        self._session = session
+        self._queue: queue.Queue = queue.Queue()
+        self._thread = threading.Thread(target=self._loop, name="netbox-session", daemon=True)
+        self._thread.start()
+
+    def submit(self, method: str, *args: Any) -> None:
+        self._queue.put((method, args, None))
+
+    def _loop(self) -> None:
+        while True:
+            item = self._queue.get()
+            try:
+                if item is None:
+                    return
+                method, args, done = item
+                try:
+                    getattr(self._session, method)(*args)
+                except Exception as exc:  # ultimo recurso: nunca matar a thread calado
+                    self._session._emit("log", f"Erro na thread da sessao ({method}): {exc}")
+                finally:
+                    if done is not None:
+                        done.set()
+            finally:
+                self._queue.task_done()
+
+    def submit_sync(self, method: str, *args: Any, timeout: float = 30.0) -> bool:
+        """Enfileira e espera terminar (testes e encerramento ordenado)."""
+        done = threading.Event()
+        self._queue.put((method, args, done))
+        return done.wait(timeout)
+
+    def stop(self) -> None:
+        self._queue.put(None)
+        self._thread.join(timeout=5)

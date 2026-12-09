@@ -12,6 +12,10 @@ app_error.log
 # Planilhas de teste (dados ficticios, so para exercitar a importacao)
 teste_importacao_*.xlsx
 
+# Perfil temporario do WebView2 quando a pasta de dados cai na raiz (dev/testes)
+EBWebView/
+tmp*/
+
 # Empacotamento (PyInstaller)
 # O .spec e a configuracao do build e DEVE ser versionado (esta fora do ignore).
 build/

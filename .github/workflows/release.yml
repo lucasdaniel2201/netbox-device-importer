@@ -25,11 +25,6 @@ jobs:
     permissions:
       contents: write
 
-    env:
-      # Sem display no runner: o Qt precisa do offscreen para os testes de
-      # interface nao abortarem o processo.
-      QT_QPA_PLATFORM: offscreen
-
     steps:
       - name: Checkout do repositorio
         uses: actions/checkout@v5

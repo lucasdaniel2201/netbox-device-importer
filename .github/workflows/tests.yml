@@ -24,13 +24,6 @@ jobs:
         # Versões suportadas do Python
         python-version: ["3.12", "3.14"]
 
-    # QT_QPA_PLATFORM=offscreen evita que testes que inicializam Qt abortem
-    # por falta de display — os runners do GitHub Actions não possuem
-    # interface gráfica, e sem essa variável o Qt encerra o processo com
-    # um erro fatal antes mesmo dos testes rodarem.
-    env:
-      QT_QPA_PLATFORM: offscreen
-
     steps:
       - name: Checkout do repositório
         uses: actions/checkout@v5

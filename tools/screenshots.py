@@ -1,75 +1,61 @@
-"""Utilitario de desenvolvimento: gera screenshots reais do app sem abrir janela.
+"""Utilitario de desenvolvimento: gera screenshots reais do app web.
 
-Roda a interface com `QT_QPA_PLATFORM=offscreen`, reproduzindo a configuracao do
-`app/main.py` (tema Fusion, fontes da marca, paleta escura e folha de estilos),
-e salva PNGs prontos para o README em `docs/screenshots/`.
+Abre a janela pywebview de verdade (WebView2), monta o ambiente a partir de um
+snapshot ficticio e salva PNGs prontos para o README em `docs/screenshots/`.
+A captura usa PrintWindow com recorte da area do cliente, com o processo
+DPI-aware, para o PNG sair na resolucao fisica da janela.
 
-Como rodar:
+Como rodar (precisa de display; nao roda em CI):
 
     python tools/screenshots.py
 
-E um utilitario de desenvolvimento, nao um teste: ele instancia a `MainWindow`
-de verdade, mas com a checagem de atualizacoes e o armazenamento de token
-substituidos para o resultado ser deterministico e offline. Os PNGs sao
-sobrescritos a cada execucao.
-
-Atencao: `import app.main` instala um `sys.excepthook` global (efeito colateral
-do modulo, usado para exibir erros mesmo rodando sem console). Aqui isso e
-aceitavel e inofensivo para o proposito do script.
+E um utilitario de desenvolvimento, nao um teste: usa o `WebApi` real, mas com
+a checagem de atualizacoes, o token e os paths substituidos para o resultado
+ser deterministico e offline. Os PNGs sao sobrescritos a cada execucao.
 """
 
 from __future__ import annotations
 
-import os
+import ctypes
+import json
+import struct
 import sys
 import tempfile
+import threading
 import time
+import zlib
+from ctypes import wintypes
 from pathlib import Path
 from unittest import mock
-
-# Precisa vir ANTES de qualquer import do PySide6: o Qt decide a plataforma de
-# janela na inicializacao, e o offscreen garante que nada apareca na tela.
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from openpyxl import load_workbook  # noqa: E402
-from PySide6.QtGui import QFont  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
 
-# A ordem importa: `app.main` importa `app.main_window`, entao nao ha efeito
-# colateral adicional alem do excepthook mencionado no docstring.
-import app.main as main_mod  # noqa: E402
-from app import credentials, preferences, reports, theme, update_check  # noqa: E402
-from app.import_dialog import ImportDialog  # noqa: E402
-from app.main_window import MainWindow  # noqa: E402
+from app import (  # noqa: E402
+    credentials,
+    preferences,  # noqa: E402
+    reports,
+    web_api,
+)
+from app.session import WebSession  # noqa: E402
 from app.spreadsheet import write_example_template  # noqa: E402
+from app.update_check import UpdateChecker  # noqa: E402
 from app.updater import Release  # noqa: E402
 
-# Endereco ficticio para os screenshots: a tela de login/carregamento exibe o
-# NETBOX_URL configurado, e o README nao pode expor hostname/IP real de cliente.
+# Endereco ficticio para os screenshots: a tela de login/carregamento exibe a
+# URL configurada, e o README nao pode expor hostname/IP real de cliente.
 FICTITIOUS_NETBOX_URL = "https://netbox.exemplo.local"
 
 OUT_DIR = ROOT / "docs" / "screenshots"
-
-
-def settle(app: QApplication, seconds: float = 0.4) -> None:
-    """Processa eventos por alguns instantes para layout e animacoes assentarem.
-
-    O `window.grab()` de uma janela recem-exibida pode sair em branco; chamar
-    `processEvents()` em loop (em vez de uma unica vez) deixa o Qt desenhar,
-    rodar o spinner e concluir a animacao de entrada do toast.
-    """
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        app.processEvents()
-        time.sleep(0.01)
+WINDOW_TITLE = "Importador NetBox"
+WINDOW_SIZE = (1240, 900)
 
 
 def snapshot_sintetico() -> dict:
-    """Snapshot de ambiente 100% ficticio, no formato que a MainWindow espera.
+    """Snapshot de ambiente 100% ficticio, no formato que a casca web espera.
 
     O formato segue `tests/test_session.py` (funcao `snapshot`), mas com dados
     plausiveis e inventados: nenhum hostname, IP ou nome de cliente real.
@@ -166,7 +152,7 @@ def snapshot_sintetico() -> dict:
                 "name": "Criticidade",
                 "label": "Criticidade",
                 "type": "select",
-                "required": True,
+                "required": False,
                 "object_types": ["dcim.device"],
                 "choices": ["Baixa", "Media", "Alta"],
             },
@@ -185,37 +171,9 @@ def snapshot_sintetico() -> dict:
     }
 
 
-def capture(
-    window: MainWindow,
-    filename: str,
-    app: QApplication,
-    size: tuple[int, int] | None = (1240, 900),
-) -> None:
-    """Exibe a janela, aguarda o layout e salva o PNG em docs/screenshots/."""
-    if size is not None:
-        window.resize(*size)
-    window.show()
-    settle(app, 0.5)
-
-    pixmap = window.grab()
-    destino = OUT_DIR / filename
-    if not pixmap.save(str(destino), "PNG"):
-        raise RuntimeError(f"Nao consegui gravar o screenshot: {destino}")
-
-    print(f"Gerado: {destino} ({pixmap.width()}x{pixmap.height()})")
-
-
 def snapshot_para_captura() -> dict:
-    """Snapshot do ambiente de exemplo, pronto para as telas.
-
-    Parte do snapshot ficticio e ajusta duas coisas que mudariam a imagem: o
-    custom field obrigatorio que o app nao preenche (apareceria como bloqueio) e
-    as permissoes de escrita de interface/IP (apareceriam como leitura parcial).
-    """
+    """Snapshot de exemplo pronto para as telas (permissoes de escrita completas)."""
     snap = snapshot_sintetico()
-    for campo in snap["custom_fields"]:
-        if campo["name"] == "Criticidade":
-            campo["required"] = False
     snap["capabilities"]["interface"] = ["GET", "POST", "PATCH"]
     snap["capabilities"]["ip_address"] = ["GET", "POST", "PATCH"]
     snap["schema"] = {
@@ -252,119 +210,225 @@ def planilha_de_exemplo(path: Path, snap: dict) -> None:
     workbook.close()
 
 
+# ------------------------------------------------------------- captura (Win32)
+def _png_chunk(tipo: bytes, dados: bytes) -> bytes:
+    return (
+        len(dados).to_bytes(4, "big") + tipo + dados
+        + (zlib.crc32(tipo + dados) & 0xFFFFFFFF).to_bytes(4, "big")
+    )
+
+
+def _write_png(path: Path, largura: int, altura: int, rgb: bytes) -> None:
+    """PNG 8-bit RGB minimo (sem dependencia de Pillow)."""
+    linha = largura * 3 + 1
+    cru = bytearray()
+    for y in range(altura):
+        cru.append(0)
+        cru.extend(rgb[y * largura * 3:(y + 1) * largura * 3])
+    ihdr = struct.pack(">IIBBBBB", largura, altura, 8, 2, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", zlib.compress(bytes(cru), 6))
+        + _png_chunk(b"IEND", b"")
+    )
+    path.write_bytes(png)
+    assert len(cru) == linha * altura
+
+
+def capture_client_area(filename: str) -> None:
+    """PrintWindow da janela pelo titulo, recortado para a area do cliente."""
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    hwnd = user32.FindWindowW(None, WINDOW_TITLE)
+    if not hwnd:
+        raise RuntimeError("janela do app nao encontrada para capturar")
+
+    win_rect = wintypes.RECT()
+    client_rect = wintypes.RECT()
+    # A janela pode ainda estar sendo dimensionada/exibida: espera ter tamanho.
+    for _ in range(50):
+        user32.GetWindowRect(hwnd, ctypes.byref(win_rect))
+        user32.GetClientRect(hwnd, ctypes.byref(client_rect))
+        if client_rect.right > 100 and client_rect.bottom > 100:
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError(
+            f"area do cliente vazia apos esperar: {client_rect.right}x{client_rect.bottom}"
+        )
+    origin = wintypes.POINT(client_rect.left, client_rect.top)
+    user32.ClientToScreen(hwnd, ctypes.byref(origin))
+    off_x, off_y = origin.x - win_rect.left, origin.y - win_rect.top
+    larg_win = win_rect.right - win_rect.left
+    alt_win = win_rect.bottom - win_rect.top
+    larg_cli = client_rect.right - client_rect.left
+    alt_cli = client_rect.bottom - client_rect.top
+
+    hdc = user32.GetDC(hwnd)
+    mem = gdi32.CreateCompatibleDC(hdc)
+    bmp = gdi32.CreateCompatibleBitmap(hdc, larg_win, alt_win)
+    gdi32.SelectObject(mem, bmp)
+    try:
+        user32.PrintWindow(hwnd, mem, 2)  # PW_RENDERFULLCONTENT
+
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [
+                ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
+                ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+                ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+                ("biClrInteresting", wintypes.DWORD),
+            ]
+
+        header = BITMAPINFOHEADER()
+        header.biSize = ctypes.sizeof(header)
+        header.biWidth = larg_win
+        header.biHeight = -alt_win  # top-down
+        header.biPlanes = 1
+        header.biBitCount = 32
+        buf = (ctypes.c_byte * (larg_win * alt_win * 4))()
+        gdi32.GetDIBits(mem, bmp, 0, alt_win, buf, ctypes.byref(header), 0)
+        raw = bytes(buf)
+    finally:
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mem)
+        user32.ReleaseDC(hwnd, hdc)
+
+    # BGRA -> RGB, recortando a area do cliente.
+    rgb = bytearray(larg_cli * alt_cli * 3)
+    for y in range(alt_cli):
+        base = ((off_y + y) * larg_win + off_x) * 4
+        for x in range(larg_cli):
+            src = base + x * 4
+            dst = (y * larg_cli + x) * 3
+            rgb[dst:dst + 3] = raw[src + 2:src + 3] + raw[src + 1:src + 2] + raw[src:src + 1]
+
+    destino = OUT_DIR / filename
+    _write_png(destino, larg_cli, alt_cli, bytes(rgb))
+    print(f"Gerado: {destino} ({larg_cli}x{alt_cli})")
+
+
+def settle(seconds: float = 0.6) -> None:
+    time.sleep(seconds)
+
+
 def main() -> int:
-    app = QApplication.instance() or QApplication(sys.argv)
+    # Nao chamamos SetProcessDpiAwareness: o formulario WinForms do pywebview
+    # ja e DPI-aware por monitor, e forcar a consciencia aqui conflitou com a
+    # dele (janela nascendo sem tamanho). GetClientRect/PrintWindow devolvem
+    # coordenadas fisicas sem isso.
+    import webview
 
-    # Mesma configuracao do app/main.py: Fusion, fonte da marca e tema aplicado
-    # pelo proprio app (paleta + QSS + icones).
-    app.setApplicationName("Importador NetBox")
-    app.setStyle("Fusion")
-    family = main_mod.load_brand_fonts()
-    app.setFont(QFont(family, 10))
-    theme.apply(app, family, "dark")
-
-    icon = main_mod.app_icon()
-    if not icon.isNull():
-        app.setWindowIcon(icon)
+    from app.paths import resource_path
+    from app.web_api import WebApi
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    snap = snapshot_para_captura()
 
-    window: MainWindow | None = None
+    class FakeClient:
+        base_url = FICTITIOUS_NETBOX_URL
+        api_version = "4.3"
+        token_scheme = "Token"
+
+        def close(self):
+            pass
+
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        token_file = tmp / "token.dat"
         reports_dir = tmp / "reports"
         reports_dir.mkdir()
         sheet_path = tmp / "modelo-preenchido.xlsx"
-        snap = snapshot_para_captura()
         planilha_de_exemplo(sheet_path, snap)
 
-        # Token apontando para um caminho inexistente: a MainWindow abre sempre
-        # na tela de login, sem interferencia de credenciais guardadas na maquina.
-        token_patch = mock.patch.object(credentials, "token_path", lambda: token_file)
-        # A checagem de atualizacoes faria HTTP real para api.github.com; aqui
-        # vira um no-op para o script ser offline e deterministico.
-        update_patch = mock.patch.object(
-            update_check.UpdateCheckWorker, "check", lambda _worker: None
-        )
-        # Historico vazio: o README nao pode parecer ter importacoes reais.
-        reports_patch = mock.patch.object(reports, "reports_dir", lambda: reports_dir)
-        # O tema claro e uma preferencia: nao pode FICAR salva na maquina de quem
-        # gera as imagens. Redireciona para um arquivo temporario.
-        preferences_patch = mock.patch.object(
-            preferences, "preferences_path", lambda: tmp / "preferences.json"
-        )
-        # Endereco ficticio: o README nao pode expor o servidor real do cliente.
-        # Cada tela importa o nome no proprio modulo, entao o patch e por modulo.
-        url_patches = [
-            mock.patch("app.pages.login_page.NETBOX_URL", FICTITIOUS_NETBOX_URL),
-            mock.patch("app.pages.loading_page.NETBOX_URL", FICTITIOUS_NETBOX_URL),
-            mock.patch("app.pages.settings_page.NETBOX_URL", FICTITIOUS_NETBOX_URL),
+        patches = [
+            mock.patch.object(credentials, "token_path", lambda: tmp / "token.dat"),
+            mock.patch.object(credentials, "load_token", lambda: ""),
+            mock.patch.object(UpdateChecker, "check", lambda _w: None),
+            mock.patch.object(reports, "reports_dir", lambda: reports_dir),
+            mock.patch.object(preferences, "preferences_path", lambda: tmp / "preferences.json"),
+            mock.patch.object(web_api, "NETBOX_URL", FICTITIOUS_NETBOX_URL),
+            mock.patch.object(
+                WebSession, "_connect_and_discover",
+                lambda _w, *_a: (FakeClient(), snap),
+            ),
         ]
-
+        for patch in patches:
+            patch.start()
         try:
-            with (
-                token_patch,
-                update_patch,
-                reports_patch,
-                preferences_patch,
-                url_patches[0],
-                url_patches[1],
-                url_patches[2],
-            ):
-                window = MainWindow()
-                window.resize(1280, 880)
+            api = WebApi()
+            window = webview.create_window(
+                WINDOW_TITLE,
+                str(resource_path("app", "web", "index.html")),
+                js_api=api,
+                width=WINDOW_SIZE[0], height=WINDOW_SIZE[1],
+                min_size=(960, 600),
+            )
+            api.attach(window)
 
-                # 1) Login: estado inicial, sem token guardado.
-                capture(window, "login.png", app)
+            def js(code: str):
+                return window.evaluate_js(code)
 
-                # 2) Carregando: o spinner precisa estar rodando para desenhar.
-                window._go_loading()
-                settle(app, 0.6)
-                capture(window, "carregando.png", app)
+            def shots() -> None:
+                try:
+                    # Espera a casca inicializar (versao preenchida na tela).
+                    for _ in range(100):
+                        try:
+                            if js("document.getElementById('brand-version').textContent"):
+                                break
+                        except Exception:
+                            pass
+                        time.sleep(0.1)
+                    settle(0.8)
+                    capture_client_area("login.png")
 
-                # 3) Ambiente: para o carregamento e povoa com dados ficticios.
-                window._stop_loading()
-                window._go_env()
-                window._populate(snap)
-                settle(app, 0.6)
-                capture(window, "painel.png", app)
+                    api._go_loading()
+                    settle(0.7)
+                    capture_client_area("carregando.png")
 
-                for indice, arquivo in (
-                    (1, "importacao.png"),
-                    (2, "links.png"),
-                    (4, "configuracoes.png"),
-                ):
-                    window._shell.set_page(indice, animate=False)
-                    if indice == 4:
-                        window._shell.settings_page._toggle_tree()
-                    settle(app, 0.4)
-                    capture(window, arquivo, app)
+                    api.login("token-exemplo")
+                    settle(1.2)
+                    # Espera os toasts de "conectado"/"token guardado" sumirem
+                    # (duracao padrao de 4s) para nao cobrirem os tiles.
+                    settle(4.2)
+                    capture_client_area("painel.png")
 
-                # 4) Dialogo de importacao, com um plano real montado a partir de
-                # uma planilha de exemplo (nada de tabela inventada na imagem).
-                dialog = ImportDialog(window, snap, window._session)
-                dialog.resize(1160, 780)
-                dialog.show()
-                settle(app, 0.3)
-                dialog._load_sheet(str(sheet_path))
-                settle(app, 0.5)
-                capture(dialog, "dialogo-revisao.png", app, size=None)
-                dialog.reject()
+                    for indice, arquivo in ((1, "importacao.png"), (2, "links.png"),
+                                            (4, "configuracoes.png")):
+                        js(f"setPage({indice}, false)")
+                        if indice == 4:
+                            js("document.getElementById('settings-disclosure').click()")
+                        settle(0.6)
+                        capture_client_area(arquivo)
 
-                # 5) Tema claro: mesma tela, outra paleta.
-                window._on_theme_selected("light")
-                window._shell.set_page(0, animate=False)
-                settle(app, 0.6)
-                capture(window, "painel-claro.png", app)
-                window._on_theme_selected("dark")
+                    # Dialogo de importacao com plano real da planilha de exemplo.
+                    # A janela maximiza sozinha em algum momento da sequencia
+                    # (evaluate_js a partir desta thread); recoloca o tamanho.
+                    try:
+                        window.resize(WINDOW_SIZE[0], WINDOW_SIZE[1])
+                    except Exception:
+                        pass
+                    settle(0.5)
+                    api.open_import()
+                    view = api.load_sheet_path("cam", str(sheet_path))
+                    js("openDialog('cam')")
+                    settle(0.4)
+                    js(f"renderPlan('cam', {json.dumps(view, ensure_ascii=False)})")
+                    js("goStep('cam', 1)")
+                    settle(0.7)
+                    capture_client_area("dialogo-revisao.png")
+                    js("document.getElementById('modal-cam').hidden = true")
 
-                # 6) Aviso de atualizacao: pelo caminho REAL do app, para o botao
-                # aparecer exatamente como aparece para o usuario.
-                window._go_login()
-                settle(app, 0.3)
-                window._on_update_available(
-                    Release(
+                    api.set_theme("light")
+                    js("setPage(0, false)")
+                    settle(0.7)
+                    capture_client_area("painel-claro.png")
+                    api.set_theme("dark")
+
+                    js("window.__bridge.dispatch('screen', {name: 'login'})")
+                    settle(0.4)
+                    api._on_update_available(Release(
                         versao="1.0.1",
                         page_url=(
                             "https://github.com/lucasdaniel2201/netbox-device-importer"
@@ -374,14 +438,19 @@ def main() -> int:
                             "https://github.com/lucasdaniel2201/netbox-device-importer"
                             "/releases/download/v1.0.1/ImportadorCamerasSetup-1.0.1.exe"
                         ),
-                    )
-                )
-                settle(app, 0.6)
-                capture(window, "atualizacao.png", app)
+                    ))
+                    settle(0.7)
+                    capture_client_area("atualizacao.png")
+                finally:
+                    window.destroy()
+
+            thread = threading.Thread(target=shots, daemon=True)
+            thread.start()
+            webview.start()
+            thread.join(timeout=10)
         finally:
-            if window is not None:
-                window.close()
-                app.processEvents()
+            for patch in reversed(patches):
+                patch.stop()
 
     return 0
 

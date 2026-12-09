@@ -9,24 +9,17 @@ Sem rede: um cliente falso guarda o que seria enviado. O que se protege aqui:
 - falha de prefixo vira aviso, nao erro: o IP do link ainda e gravado.
 """
 
-import os
 import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
 from app import link_plan, provision, session as session_mod  # noqa: E402
-from app.session import SessionWorker  # noqa: E402
-
-_app = QApplication.instance() or QApplication([])
+from app.session import WebSession  # noqa: E402
 
 
 class ClienteLinks:
@@ -352,11 +345,18 @@ def make_plan(**kwargs) -> link_plan.LinkPlan:
 
 class TestImportacaoDeLinks(unittest.TestCase):
     def setUp(self):
-        self.worker = SessionWorker()
-        self.done: list[dict] = []
-        self.failed: list[str] = []
-        self.worker.links_done.connect(self.done.append)
-        self.worker.links_failed.connect(self.failed.append)
+        self.events: list[tuple[str, object]] = []
+        self.worker = WebSession(
+            emit=lambda nome, payload=None: self.events.append((nome, payload))
+        )
+
+    @property
+    def done(self):
+        return [payload for evento, payload in self.events if evento == "links_done"]
+
+    @property
+    def failed(self):
+        return [payload for evento, payload in self.events if evento == "links_failed"]
 
     def _run(self, cliente, plan):
         self.worker._client = cliente

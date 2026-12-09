@@ -8,27 +8,20 @@ Tambem cobrem o retry: quando o unico problema e o certificado, o worker tenta d
 novo aceitando-o (e o snapshot registra que a verificacao TLS ficou de fora).
 """
 
-import os
 import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-
-from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from app import (  # noqa: E402
     import_plan,
     session as session_mod,
 )
-from app.session import SessionWorker, first_problem  # noqa: E402
-
-_app = QApplication.instance() or QApplication([])
+from app.session import WebSession, first_problem  # noqa: E402
 
 
 class FakeClient:
@@ -81,14 +74,22 @@ class TestFirstProblem(unittest.TestCase):
 
 class SessionTestCase(unittest.TestCase):
     def setUp(self):
-        self.worker = SessionWorker()
-        self.connected = []
-        self.failed = []
-        self.worker.connected.connect(self.connected.append)
-        self.worker.connect_failed.connect(self.failed.append)
+        self.events: list[tuple[str, object]] = []
+        self.worker = WebSession(emit=lambda nome, payload=None: self.events.append((nome, payload)))
+
+    def payloads(self, nome):
+        return [payload for evento, payload in self.events if evento == nome]
+
+    @property
+    def connected(self):
+        return self.payloads("connected")
+
+    @property
+    def failed(self):
+        return self.payloads("connect_failed")
 
     def patch(self, func):
-        return mock.patch.object(SessionWorker, "_connect_and_discover", side_effect=func)
+        return mock.patch.object(WebSession, "_connect_and_discover", side_effect=func)
 
 
 class TestConexao(SessionTestCase):
@@ -135,8 +136,6 @@ class TestInventarioDeDevices(SessionTestCase):
             return [{"id": 7, "name": "RTR-MATRIZ", "site": {"id": 9}}]
 
     def test_carrega_e_avisa(self):
-        recebidos = []
-        self.worker.device_inventory_ready.connect(recebidos.append)
         self.worker._client = self.Cliente()
         inicial = snapshot([], status={"netbox-version": "4.3.6"})
         inicial["inventory_ready"] = False
@@ -144,16 +143,15 @@ class TestInventarioDeDevices(SessionTestCase):
 
         self.worker.load_device_inventory()
 
+        recebidos = self.payloads("device_inventory_ready")
         self.assertEqual(len(recebidos), 1)
         self.assertTrue(recebidos[0]["inventory_ready"])
         self.assertEqual(recebidos[0]["objects"]["devices"][0]["label"], "RTR-MATRIZ")
         self.assertEqual(recebidos[0]["counts"]["devices"], 1)
 
     def test_sem_sessao_nao_avisa(self):
-        recebidos = []
-        self.worker.device_inventory_ready.connect(recebidos.append)
         self.worker.load_device_inventory()
-        self.assertEqual(recebidos, [])
+        self.assertEqual(self.payloads("device_inventory_ready"), [])
 
 
 class TestRetryDeCertificado(SessionTestCase):
@@ -351,13 +349,11 @@ class TestImportacao(SessionTestCase):
     def _run(self, cliente, plan) -> list[dict]:
         self.worker._client = cliente
         self.worker._snapshot = {}
-        feitos: list[dict] = []
-        self.worker.import_done.connect(feitos.append)
         with mock.patch.object(
             session_mod.reports, "write_reports", return_value={"json": "x.json"}
         ):
             self.worker.run_import(plan)
-        return feitos
+        return self.payloads("import_done")
 
     def test_cria_o_device(self):
         cliente = ClienteImportacao()
@@ -383,10 +379,9 @@ class TestImportacao(SessionTestCase):
         self.assertIn("Validavel", summary[0]["error_samples"][0]["message"])
 
     def test_plano_com_pendencia_nao_e_importado(self):
-        falhas: list[str] = []
         self.worker._client = ClienteImportacao()
-        self.worker.import_failed.connect(falhas.append)
         self.worker.run_import(make_plan(site="NAO EXISTE"))
+        falhas = self.payloads("import_failed")
         self.assertEqual(len(falhas), 1)
         self.assertIn("pendencias", falhas[0])
 
@@ -397,13 +392,11 @@ class TestRede(SessionTestCase):
     def _run_network(self, cliente, **kwargs) -> list[dict]:
         self.worker._client = cliente
         self.worker._snapshot = {}
-        feitos: list[dict] = []
-        self.worker.import_done.connect(feitos.append)
         with mock.patch.object(
             session_mod.reports, "write_reports", return_value={"json": "x.json"}
         ):
             self.worker.run_import(make_plan(com_rede=True, **kwargs))
-        return feitos
+        return self.payloads("import_done")
 
     def test_cria_interface_ip_e_primary_ip4(self):
         cliente = ClienteRede(falhar_mac=False)

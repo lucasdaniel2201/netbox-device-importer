@@ -6,25 +6,18 @@ worker. `requests.get` e o agendamento da instalacao sao substituidos: nenhum
 teste toca a rede nem abre um Setup.exe de verdade.
 """
 
-import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
 from app import update_download  # noqa: E402
-from app.update_download import UpdateDownloadWorker  # noqa: E402
-
-_app = QApplication.instance() or QApplication([])
+from app.update_download import UpdateDownloader  # noqa: E402
 
 
 class FakeResponse:
@@ -210,17 +203,19 @@ class TestDownloadWorker(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
-        self.worker = UpdateDownloadWorker()
         self.progresso: list[tuple[int, int]] = []
         self.finalizados: list[str] = []
         self.falhas: list[str] = []
-        # `progress` carrega dois inteiros; o append de lista so aceita um, entao
-        # embrulhamos para registrar o par como uma tupla.
-        self.worker.progress.connect(
-            lambda baixados, total: self.progresso.append((baixados, total))
-        )
-        self.worker.finished.connect(self.finalizados.append)
-        self.worker.failed.connect(self.falhas.append)
+
+        def coletar(nome, payload=None):
+            if nome == "download_progress":
+                self.progresso.append((payload["downloaded"], payload["total"]))
+            elif nome == "download_finished":
+                self.finalizados.append(payload)
+            elif nome == "download_failed":
+                self.falhas.append(payload)
+
+        self.worker = UpdateDownloader(emit=coletar)
 
     def tearDown(self):
         self._tmp.cleanup()

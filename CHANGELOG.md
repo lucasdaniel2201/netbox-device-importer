@@ -4,6 +4,13 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o [versionamento semântico](https://semver.org/lang/pt-BR/). A versão do aplicativo vive em três arquivos mantidos em sincronia: `app/version.py` (lido pelo Python), `instalador.iss` (lido pelo Inno Setup) e `version_info.txt` (lido pelo Windows). O teste `tests/test_version.py` falha se algum deles divergir dos outros dois.
 
+## [1.4.0] - 2026-12-09
+
+### Mudado
+
+- **A interface migrou de Qt (PySide6) para pywebview (WebView2).** Mesmas telas, mesma paleta (os tokens de `app/ui/tokens.py` agora viram variáveis CSS em `app/web/styles.css`), mesmo fluxo e o mesmo núcleo Python — `netbox_client`, `provision`, planos de importação, planilhas, relatórios e credenciais não mudaram de comportamento. O que mudou foi a casca: `app/web/` (HTML/CSS/JS puro, sem build), a ponte `app/web_api.py` (`window.pywebview.api.*` chama o Python; eventos voltam por `evaluate_js`, com fila pré-`api.ready()`) e a sessão em thread (`WebSession`/`SessionThread`, sem sinais Qt). O executável caiu de ~50 MB para a faixa de ~14 MB por não embutir mais o Qt.
+- **Pré-requisito novo:** o runtime **Microsoft Edge WebView2** precisa estar presente (já vem no Windows 11 e no Windows 10 atualizado; sem ele, a janela não abre). O seletor de arquivos continua nativo (diálogo do pywebview), mas **arrastar a planilha para a área de soltar abre o seletor em vez de ler o caminho** — o WebView2 não expõe ao JS o caminho local do arquivo arrastado.
+
 ## [1.3.2] - 2026-11-25
 
 ### Corrigido
@@ -149,6 +156,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 - Relatórios e log de erros passam para `%LOCALAPPDATA%\ImportadorNetBox` quando a pasta ao lado do executável não é gravável.
 
+[1.4.0]: https://github.com/lucasdaniel2201/netbox-device-importer/compare/v1.3.2...v1.4.0
 [1.3.2]: https://github.com/lucasdaniel2201/netbox-device-importer/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/lucasdaniel2201/netbox-device-importer/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/lucasdaniel2201/netbox-device-importer/compare/v1.2.2...v1.3.0

@@ -10,26 +10,19 @@ Cobrem o que o usuario sente:
 O `buscar_ultima_release` e substituido por um falso: nenhum teste aqui toca a rede.
 """
 
-import os
 import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
 from app import update_check  # noqa: E402
-from app.update_check import UpdateCheckWorker  # noqa: E402
+from app.update_check import UpdateChecker  # noqa: E402
 from app.updater import Release  # noqa: E402
 from app.version import __version__  # noqa: E402
-
-_app = QApplication.instance() or QApplication([])
 
 
 def release(versao: str, setup_url: str | None = None) -> Release:
@@ -43,9 +36,12 @@ def release(versao: str, setup_url: str | None = None) -> Release:
 
 class UpdateCheckTestCase(unittest.TestCase):
     def setUp(self):
-        self.worker = UpdateCheckWorker()
         self.avisos = []
-        self.worker.available.connect(self.avisos.append)
+        self.worker = UpdateChecker(
+            emit=lambda nome, payload=None: self.avisos.append(payload)
+            if nome == "update_available"
+            else None
+        )
 
     def patch(self, func):
         return mock.patch.object(update_check, "buscar_ultima_release", side_effect=func)

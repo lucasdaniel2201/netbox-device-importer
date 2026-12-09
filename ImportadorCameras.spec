@@ -2,7 +2,9 @@
 """Build do executavel: pyinstaller ImportadorCameras.spec
 
 Gera um unico arquivo ImportadorCameras.exe (sem console), com o icone da marca e
-os assets embutidos (logo, icone e fonte Inter).
+os assets embutidos (logo/icone em app/assets e a casca web em app/web, com as
+fontes Inter dentro dela). A interface e pywebview (WebView2 do sistema), nao Qt:
+o executavel nao embute PySide6.
 """
 
 from pathlib import Path
@@ -15,30 +17,7 @@ ROOT = Path(SPECPATH)
 # quebraram o .exe: "email" (requests/urllib3) e "xml" (openpyxl le xlsx, que e
 # um zip de XMLs).
 EXCLUDES = [
-    "PySide6.QtWebEngineCore",
-    "PySide6.QtWebEngineWidgets",
-    "PySide6.QtWebEngineQuick",
-    "PySide6.QtQml",
-    "PySide6.QtQuick",
-    "PySide6.QtQuick3D",
-    "PySide6.QtQuickWidgets",
-    "PySide6.Qt3DCore",
-    "PySide6.Qt3DRender",
-    "PySide6.QtCharts",
-    "PySide6.QtDataVisualization",
-    "PySide6.QtMultimedia",
-    "PySide6.QtMultimediaWidgets",
-    "PySide6.QtBluetooth",
-    "PySide6.QtNfc",
-    "PySide6.QtPositioning",
-    "PySide6.QtSensors",
-    "PySide6.QtSerialPort",
-    "PySide6.QtSql",
-    "PySide6.QtTest",
-    "PySide6.QtDesigner",
-    "PySide6.QtHelp",
-    "PySide6.QtPdf",
-    "PySide6.QtPdfWidgets",
+    "PySide6",
     "tkinter",
     "numpy",
     "scipy",
@@ -50,8 +29,12 @@ a = Analysis(
     ["run_app.py"],
     pathex=[str(ROOT)],
     binaries=[],
-    # Assets embutidos: o codigo os procura em app/assets via app/paths.py.
-    datas=[(str(ROOT / "app" / "assets"), "app/assets")],
+    # Assets embutidos: o codigo os procura via app/paths.py (app/web e a casca
+    # servida pelo pywebview; app/assets guarda o .ico usado no build/instalador).
+    datas=[
+        (str(ROOT / "app" / "assets"), "app/assets"),
+        (str(ROOT / "app" / "web"), "app/web"),
+    ],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

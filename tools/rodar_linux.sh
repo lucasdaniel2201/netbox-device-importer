@@ -21,7 +21,7 @@ if [ ! -x .venv/bin/python ]; then
     python3 -m venv .venv
 fi
 
-if ! .venv/bin/python -c "import PySide6, openpyxl, requests" >/dev/null 2>&1; then
+if ! .venv/bin/python -c "import webview, openpyxl, requests" >/dev/null 2>&1; then
     echo "Instalando dependencias..."
     .venv/bin/pip install --quiet -r requirements.txt
 fi
@@ -31,4 +31,4 @@ if [ "${1:-}" = "--testes" ]; then
     exec .venv/bin/python -m unittest discover -s tests "$@"
 fi
 
-exec .venv/bin/python -m app.main "$@"
+exec .venv/bin/python -m app.web_main "$@"

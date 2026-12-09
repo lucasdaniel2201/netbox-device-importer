@@ -1,0 +1,410 @@
+﻿<!doctype html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>Importador NetBox</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- =========================================================== LOGIN -->
+<section id="login-screen">
+  <div class="login-brand">
+    <div class="login-brand-top">
+      <img src="assets/app_icon.png" alt="">
+      <span class="brand-name">Importador NetBox</span>
+    </div>
+    <div style="height:40px"></div>
+    <h1 class="login-brand-title">O parque de câmeras e links<br>documentado direto no NetBox.</h1>
+    <p class="login-brand-tagline">Valide a planilha inteira, veja o que será criado e só então envie. Sem digitação manual e sem duplicar objeto.</p>
+    <div style="height:12px"></div>
+    <div class="feature-row"><span data-icon="shield" data-icon-size="18"></span>
+      <div><div class="feature-title">Token protegido pelo sistema</div>
+      <div class="feature-text">Cifrado pelo Windows ou guardado no chaveiro — nunca em texto claro.</div></div></div>
+    <div class="feature-row"><span data-icon="import" data-icon-size="18"></span>
+      <div><div class="feature-title">Prévia antes de enviar</div>
+      <div class="feature-text">Cada linha da planilha aparece validada antes de qualquer escrita.</div></div></div>
+    <div class="feature-row"><span data-icon="history" data-icon-size="18"></span>
+      <div><div class="feature-title">Relatório de cada execução</div>
+      <div class="feature-text">Log, JSON e CSV com o identificador de cada requisição ao NetBox.</div></div></div>
+    <div class="login-footer" id="login-footer-brand">L&amp;K Tecnologia</div>
+  </div>
+
+  <div class="login-form-side">
+    <div class="login-form-inner">
+      <form class="auth-card" id="login-form" autocomplete="off">
+        <div class="auth-title">Entrar no NetBox</div>
+        <div class="auth-subtitle">Use um token de API com permissão de leitura e escrita.</div>
+
+        <div class="server-box">
+          <span data-icon="server" data-icon-size="16" style="color:var(--text-muted)"></span>
+          <div class="server-label"><strong>SERVIDOR</strong><span id="login-server-url"></span></div>
+        </div>
+
+        <div>
+          <label class="field-label" for="token-input">Token de acesso</label>
+          <div class="token-wrap">
+            <input class="field" id="token-input" type="password" placeholder="Cole o token aqui"
+                   aria-label="Token de acesso" autocomplete="off">
+            <button type="button" class="eye-btn" id="token-eye" title="Mostrar o token" aria-label="Mostrar o token"></button>
+          </div>
+        </div>
+
+        <div class="token-steps">
+          <div class="token-steps-title">Como obter o token</div>
+          <div class="token-step"><span class="token-step-dot">1</span><span class="token-step-text">Abra o NetBox no navegador e entre com seu usuário.</span></div>
+          <div class="token-step"><span class="token-step-dot">2</span><span class="token-step-text">O botão abaixo já abre a página de tokens do seu perfil.</span></div>
+          <div class="token-step"><span class="token-step-dot">3</span><span class="token-step-text">Crie o token com leitura e escrita e copie o valor.</span></div>
+          <div class="token-step"><span class="token-step-dot">4</span><span class="token-step-text">Cole no campo acima. O valor aparece uma única vez.</span></div>
+          <button type="button" class="btn" id="open-token-page" style="align-self:flex-start">
+            <span data-icon="external" data-icon-size="16"></span>Abrir página de tokens no navegador
+          </button>
+        </div>
+
+        <div id="saved-block">
+          <div class="muted" id="saved-note" style="line-height:1.45"></div>
+          <div style="height:8px"></div>
+          <button type="button" class="link-btn" id="forget-token">Esquecer token guardado</button>
+        </div>
+
+        <div class="inline-error" id="login-error" hidden></div>
+
+        <button type="submit" class="btn btn-primary" id="login-button" style="justify-content:center;min-height:40px">Entrar</button>
+        <div class="faint" style="line-height:1.45">As permissões são as do dono do token. O app não envia a planilha para nenhum outro destino.</div>
+      </form>
+    </div>
+  </div>
+</section>
+
+<!-- ====================================================== CARREGANDO -->
+<section id="loading-screen" hidden>
+  <img class="logo-mark" src="assets/app_icon.png" alt="">
+  <div class="spinner" id="loading-spinner" role="status" aria-label="Carregando"></div>
+  <div class="loading-title" id="loading-title">Conectando ao NetBox</div>
+  <div class="loading-server" id="loading-server"></div>
+  <div class="loading-caption" id="loading-caption">Autenticando e descobrindo o ambiente…</div>
+  <div class="loading-hint" id="loading-hint"></div>
+</section>
+
+<!-- =========================================================== CASCA -->
+<section id="shell-screen" hidden>
+  <aside class="sidebar">
+    <div class="brand">
+      <img src="assets/app_icon.png" alt="">
+      <div><div class="brand-name">Importador NetBox</div><div class="brand-version" id="brand-version"></div></div>
+    </div>
+    <div class="nav-section">NAVEGAÇÃO</div>
+    <nav id="main-nav">
+      <button class="nav-item" data-page="0" title="Ambiente, ações e execuções recentes"><span data-icon="dashboard"></span>Visão geral</button>
+      <button class="nav-item" data-page="1" title="Importar câmeras e switches a partir de planilha"><span data-icon="import"></span>Importação</button>
+      <button class="nav-item" data-page="2" title="Blocos público/LAN e endereço do link por site"><span data-icon="link"></span>Links IP</button>
+      <button class="nav-item" data-page="3" title="Relatórios das importações já executadas"><span data-icon="history"></span>Histórico</button>
+      <button class="nav-item" data-page="4" title="Conexão, token, aparência e ambiente técnico"><span data-icon="settings"></span>Configurações</button>
+    </nav>
+    <div class="spacer"></div>
+    <div class="connection-card">
+      <div class="connection-row"><span class="connection-dot" id="conn-dot"></span><span class="connection-title" id="conn-title">Desconectado</span></div>
+      <div class="connection-text" id="conn-text">Configure o token para começar</div>
+    </div>
+    <button class="btn btn-ghost" id="logout-btn" style="justify-content:flex-start" hidden><span data-icon="logout" data-icon-size="16"></span>Sair</button>
+  </aside>
+
+  <div class="main-col">
+    <header class="app-header">
+      <div class="header-grow">
+        <div class="breadcrumb" id="hdr-breadcrumb"></div>
+        <div class="page-title" id="hdr-title"></div>
+        <div class="page-subtitle" id="hdr-subtitle"></div>
+      </div>
+      <span class="connection-badge" id="conn-badge">Sem conexão</span>
+      <button class="icon-btn" id="refresh-btn" title="Reler o ambiente do NetBox" aria-label="Reler o ambiente do NetBox"><span data-icon="refresh"></span></button>
+      <button class="icon-btn" id="theme-btn" title="Mudar para o tema claro" aria-label="Mudar para o tema claro"><span data-icon="sun"></span></button>
+      <button class="avatar" id="avatar-btn" title="Token sem usuário identificado">?</button>
+    </header>
+
+    <main class="page-scroll" id="page-scroll">
+      <div class="page-center"><div class="page-column" id="page-0">
+        <div class="banner warning" id="dash-warning" hidden>
+          <span class="banner-icon" data-icon="alert"></span>
+          <div><div class="banner-title" id="dash-warning-title"></div><div class="banner-text" id="dash-warning-text"></div></div>
+        </div>
+        <div class="tiles-3">
+          <div class="stat-tile"><span class="stat-label">Sites</span><span class="stat-value" id="stat-sites">—</span></div>
+          <div class="stat-tile"><span class="stat-label">Papéis</span><span class="stat-value" id="stat-device_roles">—</span></div>
+          <div class="stat-tile"><span class="stat-label">Tipos de device</span><span class="stat-value" id="stat-device_types">—</span></div>
+          <div class="stat-tile"><span class="stat-label">Devices</span><span class="stat-value" id="stat-devices">—</span></div>
+          <div class="stat-tile"><span class="stat-label">IPs</span><span class="stat-value" id="stat-ip_addresses">—</span></div>
+          <div class="stat-tile"><span class="stat-label">Prefixos</span><span class="stat-value" id="stat-prefixes">—</span></div>
+        </div>
+        <div class="cols-32">
+          <div class="card">
+            <div class="section-head"><div class="grow"><div class="card-title">Próximo passo</div>
+              <div class="card-subtitle">O fluxo padrão: baixar o modelo, preencher e importar com prévia.</div></div></div>
+            <hr class="divider">
+            <div class="action-row"><span data-icon="download" data-icon-size="20"></span>
+              <div class="grow"><div class="row-title-bold">Baixar planilha modelo</div><div class="muted">Excel com as listas de Site e Papel vindas do NetBox.</div></div>
+              <button class="btn" data-action="download-template">Baixar</button></div>
+            <div class="action-row"><span data-icon="import" data-icon-size="20"></span>
+              <div class="grow"><div class="row-title-bold">Importar câmeras e switches</div><div class="muted">Escolher a planilha, revisar linha a linha e enviar.</div></div>
+              <button class="btn btn-primary" data-action="open-import"><span data-icon="import" data-icon-size="16"></span>Importar</button></div>
+            <div class="action-row"><span data-icon="file" data-icon-size="20"></span>
+              <div class="grow"><div class="row-title-bold">Baixar modelo de links IP</div><div class="muted">Blocos público e LAN, IP do link e interface do roteador.</div></div>
+              <button class="btn" data-action="download-link-template">Baixar</button></div>
+            <div class="action-row"><span data-icon="link" data-icon-size="20"></span>
+              <div class="grow"><div class="row-title-bold">Importar links IP</div><div class="muted">Documentar o enlace de internet de cada site.</div></div>
+              <button class="btn" data-action="open-link-import">Importar</button></div>
+          </div>
+          <div class="card">
+            <div class="section-head"><div class="grow"><div class="card-title">Ambiente</div>
+              <div class="card-subtitle">O que a sessão atual enxerga no NetBox.</div></div></div>
+            <hr class="divider">
+            <div class="kv-row"><span class="k">Versão do NetBox</span><span class="v" id="env-version">—</span></div>
+            <div class="kv-row"><span class="k">Versão da API</span><span class="v" id="env-api">—</span></div>
+            <div class="kv-row"><span class="k">Dono do token</span><span class="v" id="env-user">—</span></div>
+            <div class="kv-row"><span class="k">Autenticação</span><span class="v" id="env-auth">—</span></div>
+            <div class="kv-row"><span class="k">Certificado TLS</span><span class="v" id="env-tls">—</span><span class="badge neutral" id="tls-badge">—</span></div>
+            <hr class="divider">
+            <div style="display:flex;gap:8px">
+              <button class="btn" data-action="save-schema"><span data-icon="download" data-icon-size="16"></span>Salvar schema (JSON)</button>
+              <button class="btn btn-ghost" data-action="open-settings">Abrir configurações</button>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="section-head"><div class="grow"><div class="card-title">Últimas execuções</div>
+            <div class="card-subtitle">Relatórios gravados em disco por este computador.</div></div>
+            <button class="btn btn-ghost" id="dash-history-btn" data-action="open-history" hidden>Ver histórico completo</button></div>
+          <div id="activity-table"></div>
+        </div>
+      </div></div>
+
+      <div class="page-center" hidden><div class="page-column" id="page-1"><!-- importacao: preenchido por JS --></div></div>
+      <div class="page-center" hidden><div class="page-column" id="page-2"><!-- links: preenchido por JS --></div></div>
+
+      <div class="page-center" hidden><div class="page-column w1100" id="page-3">
+        <div class="card">
+          <div class="section-head"><div class="grow"><div class="card-title">Histórico de operações</div>
+            <div class="card-subtitle">Cada importação grava log, JSON e CSV. O JSON guarda o X-Request-ID de cada escrita.</div></div>
+            <div class="actions">
+              <button class="btn btn-ghost" id="hist-refresh">Atualizar lista</button>
+              <button class="btn" data-action="open-reports-folder"><span data-icon="folder" data-icon-size="16"></span>Abrir pasta</button>
+            </div></div>
+          <hr class="divider">
+          <div id="history-table"></div>
+          <div class="faint" id="history-detail" style="line-height:1.45">Selecione uma execução para ver o caminho do relatório.</div>
+        </div>
+      </div></div>
+
+      <div class="page-center" hidden><div class="page-column w980" id="page-4">
+        <div class="card">
+          <div class="section-head"><div class="grow"><div class="card-title">Conexão</div>
+            <div class="card-subtitle">Servidor fixo nesta versão do app. Só o token é informado.</div></div>
+            <button class="btn" id="settings-refresh"><span data-icon="refresh" data-icon-size="16"></span><span id="settings-refresh-label">Atualizar ambiente</span></button></div>
+          <hr class="divider">
+          <div class="kv-row"><span class="k">Status</span><span class="badge neutral" id="settings-conn-badge">Desconectado</span></div>
+          <div class="kv-row"><span class="k">Servidor</span><span class="v mono" id="set-server"></span></div>
+          <div class="kv-row"><span class="k">Versão do NetBox</span><span class="v" id="set-version">—</span></div>
+          <div class="kv-row"><span class="k">Versão da API</span><span class="v" id="set-api">—</span></div>
+          <div class="kv-row"><span class="k">Dono do token</span><span class="v" id="set-user">—</span></div>
+          <div class="kv-row"><span class="k">Esquema de autenticação</span><span class="v" id="set-auth">—</span></div>
+          <div class="kv-row"><span class="k">Certificado TLS</span><span class="v" id="set-tls">—</span></div>
+          <div><button class="btn btn-danger" id="settings-logout">Sair da sessão</button></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Token de API</div>
+          <div class="card-subtitle">As permissões da sessão são as do dono do token, não as de quem opera o app.</div>
+          <hr class="divider">
+          <div class="muted" id="settings-token-state" style="line-height:1.45">Nenhum token guardado nesta máquina.</div>
+          <div class="mono" id="settings-token-path" hidden></div>
+          <div><button class="btn btn-danger" id="settings-forget"><span data-icon="trash" data-icon-size="16"></span>Esquecer token guardado</button></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Aparência</div>
+          <div class="card-subtitle">O tema vale para todas as telas e é lembrado.</div>
+          <hr class="divider">
+          <div class="kv-row" style="align-items:center"><span class="k">Tema da interface</span>
+            <span class="segmented" role="radiogroup" aria-label="Tema da interface">
+              <button type="button" id="seg-dark" role="radio">Escuro</button>
+              <button type="button" id="seg-light" role="radio">Claro</button>
+            </span></div>
+        </div>
+        <div class="card">
+          <div class="section-head"><div class="grow"><div class="card-title">Ambiente técnico</div>
+            <div class="card-subtitle">Tudo o que foi lido na conexão: permissões, contagens, objetos e custom fields.</div></div>
+            <button class="btn" id="settings-schema" data-action="save-schema"><span data-icon="download" data-icon-size="16"></span>Salvar schema (JSON)</button></div>
+          <hr class="divider">
+          <div><button class="btn btn-ghost" id="settings-disclosure"><span data-icon="chevron_right" data-icon-size="14"></span><span id="settings-disclosure-label">Mostrar detalhes técnicos</span></button></div>
+          <div id="settings-technical" hidden>
+            <div class="search-wrap" style="max-width:none;margin-bottom:8px"><span data-icon="search" data-icon-size="15"></span>
+              <input class="field" id="settings-tree-search" placeholder="Filtrar por nome..." aria-label="Filtrar por nome"></div>
+            <div class="tree-box" id="settings-tree"></div>
+          </div>
+        </div>
+        <div class="card flat">
+          <div class="card-title" id="about-title">Importador NetBox</div>
+          <div class="muted" style="line-height:1.45">L&amp;K Tecnologia — documentação de infraestrutura. Relatórios e preferências ficam na pasta de dados do usuário.</div>
+        </div>
+      </div></div>
+    </main>
+  </div>
+</section>
+
+<!-- ================================================= MODAIS DE IMPORT -->
+<div class="modal-overlay" id="modal-cam" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-label="Importar câmeras e switches">
+    <div class="dialog-title">Importar câmeras e switches</div>
+    <div class="muted" style="line-height:1.45">Escolha a planilha, confira o plano linha a linha e envie. Nada é gravado antes da sua confirmação.</div>
+    <div class="stepper" data-stepper="cam"></div>
+    <hr class="divider">
+    <div class="dialog-body">
+      <div data-pane="cam-0">
+        <div class="source-cols">
+          <div class="drop-area" id="cam-drop" tabindex="0">
+            <span data-icon="import" data-icon-size="32"></span>
+            <div class="drop-title">Arraste a planilha para cá</div>
+            <div class="drop-text">Aceita .xlsx com as listas de Site e Papel vindas do NetBox, ou .csv (nesse caso, confira Site e Papel à mão).</div>
+            <button class="btn" id="cam-choose"><span data-icon="folder" data-icon-size="16"></span>Escolher planilha</button>
+          </div>
+          <div class="card">
+            <div class="card-title">Antes de importar</div><div class="card-subtitle">O que a planilha precisa ter.</div><hr class="divider">
+            <div class="check-row"><span data-icon="check" data-icon-size="16" style="color:var(--success)"></span><span class="muted">Obrigatório: Nome do host e Site.</span></div>
+            <div class="check-row"><span data-icon="check" data-icon-size="16" style="color:var(--success)"></span><span class="muted">Opcional: papel, IP, fabricante, modelo, firmware, MAC e NVR.</span></div>
+            <div class="check-row"><span data-icon="info" data-icon-size="16" style="color:var(--info)"></span><span class="muted">Uma linha por device. Papel em branco usa o padrão do app.</span></div>
+          </div>
+        </div>
+        <div class="card flat" style="margin-top:12px"><div class="info-row"><span data-icon="shield"></span>
+          <span class="muted" style="line-height:1.45">O app valida a planilha inteira e monta o plano sem enviar nada. Falha de leitura aparece aqui, antes de qualquer requisição.</span></div></div>
+      </div>
+      <div data-pane="cam-1" hidden>
+        <div class="muted" id="cam-sheet-label" style="margin-bottom:12px">Nenhuma planilha carregada.</div>
+        <div class="chips" id="cam-chips" style="margin-bottom:12px"></div>
+        <div id="cam-plan-table"></div>
+        <div class="plan-label" id="cam-plan-label" style="margin-top:12px"></div>
+        <div class="faint" id="cam-fields-label" style="margin-top:4px"></div>
+      </div>
+      <div data-pane="cam-2" hidden><div class="progress-wrap">
+        <div class="card-title" style="font-size:var(--font-h3);font-weight:700">Enviando para o NetBox</div>
+        <div class="muted" id="cam-progress-detail">Preparando...</div>
+        <div class="thin-progress" id="cam-progress"><div></div></div>
+      </div></div>
+      <div data-pane="cam-3" hidden>
+        <div class="banner success" id="cam-summary-banner"><span class="banner-icon" data-icon="check"></span>
+          <div><div class="banner-title" id="cam-summary-title"></div><div class="banner-text" id="cam-summary-text"></div></div></div>
+        <div class="tiles-4" style="margin-top:12px">
+          <div class="stat-tile"><span class="stat-label">Criados</span><span class="stat-value" data-sum="cam-created">0</span></div>
+          <div class="stat-tile"><span class="stat-label">Atualizados</span><span class="stat-value" data-sum="cam-updated">0</span></div>
+          <div class="stat-tile"><span class="stat-label">Sem mudança</span><span class="stat-value" data-sum="cam-exists">0</span></div>
+          <div class="stat-tile"><span class="stat-label">Erros</span><span class="stat-value" data-sum="cam-errors">0</span></div>
+        </div>
+        <div class="muted" id="cam-summary-notes" style="margin-top:12px"></div>
+        <div class="faint" id="cam-summary-samples" style="margin-top:4px;white-space:pre-wrap"></div>
+        <div id="cam-summary-details" style="margin-top:12px"></div>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:12px">
+          <span class="faint" id="cam-report-label" style="flex:1"></span>
+          <button class="btn btn-ghost" id="cam-open-folder" hidden>Abrir pasta dos relatórios</button>
+        </div>
+      </div>
+    </div>
+    <div class="dialog-footer">
+      <span class="status" id="cam-status"></span>
+      <button class="btn btn-ghost" id="cam-back" hidden>Voltar</button>
+      <button class="btn" id="cam-new" hidden>Nova planilha</button>
+      <button class="btn btn-ghost" id="cam-close">Fechar</button>
+      <button class="btn" id="cam-provision" hidden>Criar o que está faltando</button>
+      <button class="btn btn-primary" id="cam-import" hidden disabled>Importar câmeras</button>
+      <button class="btn btn-danger" id="cam-cancel-run" hidden>Cancelar importação</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="modal-lnk" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-label="Importar links IP">
+    <div class="dialog-title">Importar links IP</div>
+    <div class="muted" style="line-height:1.45">Bloco público, bloco LAN e o endereço do roteador no enlace. O plano é mostrado inteiro antes de qualquer escrita.</div>
+    <div class="stepper" data-stepper="lnk"></div>
+    <hr class="divider">
+    <div class="dialog-body">
+      <div data-pane="lnk-0">
+        <div class="source-cols">
+          <div class="drop-area" id="lnk-drop" tabindex="0">
+            <span data-icon="import" data-icon-size="32"></span>
+            <div class="drop-title">Arraste a planilha de links para cá</div>
+            <div class="drop-text">Colunas: Site, Device, Bloco público, Interface, IP do link, Bloco LAN, Papel do prefixo, Adicionar ao Zabbix, Descrição e Fornecedor/chamado.</div>
+            <button class="btn" id="lnk-choose"><span data-icon="folder" data-icon-size="16"></span>Escolher planilha de links</button>
+          </div>
+          <div class="card">
+            <div class="card-title">Antes de importar</div><div class="card-subtitle">O que a planilha de links precisa ter.</div><hr class="divider">
+            <div class="check-row"><span data-icon="check" data-icon-size="16" style="color:var(--success)"></span><span class="muted">Obrigatório: Site, Device e Bloco público.</span></div>
+            <div class="check-row"><span data-icon="info" data-icon-size="16" style="color:var(--info)"></span><span class="muted">Interface em branco vale wan1; se não existir, é criada.</span></div>
+            <div class="check-row"><span data-icon="info" data-icon-size="16" style="color:var(--info)"></span><span class="muted">IP em branco é deduzido do bloco — sempre com aviso no plano.</span></div>
+          </div>
+        </div>
+        <div class="card flat" style="margin-top:12px"><div class="info-row"><span data-icon="shield"></span>
+          <span class="muted" style="line-height:1.45">O app normaliza o bloco para a rede, confere se o IP pertence ao bloco e recusa bloco público ou IP repetido entre linhas — antes de enviar.</span></div></div>
+      </div>
+      <div data-pane="lnk-1" hidden>
+        <div class="muted" id="lnk-sheet-label" style="margin-bottom:12px">Nenhuma planilha carregada.</div>
+        <div class="chips" id="lnk-chips" style="margin-bottom:12px"></div>
+        <div id="lnk-plan-table"></div>
+        <div class="plan-label" id="lnk-plan-label" style="margin-top:12px"></div>
+      </div>
+      <div data-pane="lnk-2" hidden><div class="progress-wrap">
+        <div style="font-size:var(--font-h3);font-weight:700">Enviando links para o NetBox</div>
+        <div class="muted" id="lnk-progress-detail">Preparando...</div>
+        <div class="thin-progress" id="lnk-progress"><div></div></div>
+      </div></div>
+      <div data-pane="lnk-3" hidden>
+        <div class="banner success" id="lnk-summary-banner"><span class="banner-icon" data-icon="check"></span>
+          <div><div class="banner-title" id="lnk-summary-title"></div><div class="banner-text" id="lnk-summary-text"></div></div></div>
+        <div class="tiles-4" style="margin-top:12px">
+          <div class="stat-tile"><span class="stat-label">Criados</span><span class="stat-value" data-sum="lnk-created">0</span></div>
+          <div class="stat-tile"><span class="stat-label">Atualizados</span><span class="stat-value" data-sum="lnk-updated">0</span></div>
+          <div class="stat-tile"><span class="stat-label">Sem mudança</span><span class="stat-value" data-sum="lnk-exists">0</span></div>
+          <div class="stat-tile"><span class="stat-label">Erros</span><span class="stat-value" data-sum="lnk-errors">0</span></div>
+        </div>
+        <div class="muted" id="lnk-summary-notes" style="margin-top:12px"></div>
+        <div class="faint" id="lnk-summary-samples" style="margin-top:4px;white-space:pre-wrap"></div>
+        <div id="lnk-summary-details" style="margin-top:12px"></div>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:12px">
+          <span class="faint" id="lnk-report-label" style="flex:1"></span>
+          <button class="btn btn-ghost" id="lnk-open-folder" hidden>Abrir pasta dos relatórios</button>
+        </div>
+      </div>
+    </div>
+    <div class="dialog-footer">
+      <span class="status" id="lnk-status"></span>
+      <button class="btn btn-ghost" id="lnk-back" hidden>Voltar</button>
+      <button class="btn" id="lnk-new" hidden>Nova planilha</button>
+      <button class="btn btn-ghost" id="lnk-close">Fechar</button>
+      <button class="btn btn-primary" id="lnk-import" hidden disabled>Importar links</button>
+      <button class="btn btn-danger" id="lnk-cancel-run" hidden>Cancelar importação</button>
+    </div>
+  </div>
+</div>
+
+<!-- ====================================================== CONFIRMACAO -->
+<div class="modal-overlay" id="modal-confirm" hidden style="z-index:130">
+  <div class="modal-box narrow" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="dialog-title" id="confirm-title" style="font-size:var(--font-h2)"></div>
+    <div class="confirm-text" id="confirm-text"></div>
+    <div class="dialog-footer" style="justify-content:flex-end">
+      <button class="btn btn-ghost" id="confirm-cancel">Cancelar</button>
+      <button class="btn btn-primary" id="confirm-ok">Confirmar</button>
+    </div>
+  </div>
+</div>
+<div class="modal-overlay" id="modal-alert" hidden style="z-index:131">
+  <div class="modal-box narrow" role="alertdialog" aria-modal="true" aria-labelledby="alert-title">
+    <div class="dialog-title" id="alert-title" style="font-size:var(--font-h2)"></div>
+    <div class="confirm-text" id="alert-text"></div>
+    <div class="dialog-footer" style="justify-content:flex-end">
+      <button class="btn btn-primary" id="alert-ok">OK</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
+<script src="icons.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

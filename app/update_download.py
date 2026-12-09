@@ -16,11 +16,12 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 import requests
-from PySide6.QtCore import QObject, Qt, Signal, Slot
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -148,40 +149,36 @@ def agendar_instalacao_apos_sair(caminho: str | Path, pid: int | None = None) ->
     return script
 
 
-class UpdateDownloadWorker(QObject):
+class UpdateDownloader:
     """Baixa o instalador, emite progresso e agenda a instalacao para depois do app.
 
     O download NAO abre o Setup com o app aberto: o Windows trava o `.exe` em uso
     e o Inno Setup falharia ao substitui-lo. O worker agenda a instalacao e a
     janela fecha o app; o Setup roda em seguida.
+
+    Eventos pelo callback: `download_progress` ({downloaded, total}),
+    `download_finished` (caminho) e `download_failed` (mensagem).
     """
 
-    # Disparado pela UI (main thread); o slot roda na thread do download.
-    request_download = Signal(str)
-    progress = Signal(int, int)  # bytes baixados, total (0 quando desconhecido)
-    finished = Signal(str)       # caminho do Setup.exe baixado e agendado
-    failed = Signal(str)         # mensagem de erro para o usuario
-
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, emit: Callable[[str, Any], None] | None = None) -> None:
+        self._emit_cb = emit
         self._cancel = False
-        # QueuedConnection explicito pelo mesmo motivo do UpdateCheckWorker: a
-        # conexao automatica foi decidida antes do moveToThread e, sem isso, o
-        # download rodaria na thread da interface (congelando a janela).
-        self.request_download.connect(self.download, Qt.ConnectionType.QueuedConnection)
 
-    @Slot(str)
+    def _emit(self, name: str, payload: Any = None) -> None:
+        if self._emit_cb is not None:
+            self._emit_cb(name, payload)
+
     def download(self, url: str) -> None:
         try:
             validar_url_download(url)
         except ValueError as exc:
-            self.failed.emit(str(exc))
+            self._emit("download_failed", str(exc))
             return
 
         try:
             caminho = self._baixar(url)
         except Exception as exc:
-            self.failed.emit(str(exc))
+            self._emit("download_failed", str(exc))
             return
 
         try:
@@ -189,12 +186,13 @@ class UpdateDownloadWorker(QObject):
         except Exception as exc:
             # O download em si deu certo: mantemos o arquivo no disco para o
             # usuario conseguir executar manualmente se o agendamento falhar.
-            self.failed.emit(
-                f"Download concluido, mas nao foi possivel preparar a instalacao: {exc}"
+            self._emit(
+                "download_failed",
+                f"Download concluido, mas nao foi possivel preparar a instalacao: {exc}",
             )
             return
 
-        self.finished.emit(str(caminho))
+        self._emit("download_finished", str(caminho))
 
     def _baixar(self, url: str) -> Path:
         # timeout vale para cada leitura do stream (nao para os 57 MB inteiros):
@@ -218,7 +216,9 @@ class UpdateDownloadWorker(QObject):
                         continue
                     arquivo.write(bloco)
                     baixados += len(bloco)
-                    self.progress.emit(baixados, total)
+                    self._emit(
+                        "download_progress", {"downloaded": baixados, "total": total}
+                    )
             return destino
         except Exception:
             # Nao deixar instalador pela metade na pasta temporaria: se falhou,
@@ -236,7 +236,10 @@ class UpdateDownloadWorker(QObject):
         pasta.mkdir(parents=True, exist_ok=True)
         return pasta / nome
 
-    @Slot()
     def cancel(self) -> None:
         """Marca o download para parar no proximo bloco (encerramento da janela)."""
         self._cancel = True
+
+
+# Nome antigo (QObject/Sinais), mantido como alias.
+UpdateDownloadWorker = UpdateDownloader

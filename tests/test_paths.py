@@ -30,12 +30,15 @@ class TestModoFonte(unittest.TestCase):
         self.assertEqual(paths.writable_base(), paths.PROJECT_ROOT)
 
     def test_assets_da_marca_existem(self):
-        for nome in ("lk_white.png", "app_icon.png", "app_icon.ico"):
+        for nome in ("lk_white.png", "app_icon.ico"):
             with self.subTest(arquivo=nome):
                 self.assertTrue(paths.resource_path("app", "assets", nome).exists())
+        # A logo da casca web mora dentro de app/web (o servidor do pywebview so
+        # serve arquivos dali para dentro).
+        self.assertTrue(paths.resource_path("app", "web", "assets", "app_icon.png").exists())
 
     def test_fontes_inter_existem(self):
-        fontes = paths.resource_path("app", "assets", "fonts")
+        fontes = paths.resource_path("app", "web", "assets", "fonts")
         self.assertTrue(fontes.is_dir())
         self.assertTrue(list(fontes.glob("Inter-*.ttf")))
 

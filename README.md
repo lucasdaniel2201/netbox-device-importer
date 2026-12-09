@@ -7,7 +7,7 @@
 
 Registra em lote o parque de câmeras e switches no NetBox a partir de uma planilha, com prévia do que será criado antes de enviar qualquer coisa — e roda como aplicativo Windows instalável, sem precisar de Python.
 
-App desktop em Python + PySide6 (Qt6) que documenta câmeras e switches no **NetBox v4.3.6** usando a **API REST** (`/api/...`). Não há scraping: tudo é JSON sobre HTTP com um token de API.
+App desktop em Python + pywebview (WebView2 sobre HTML/CSS/JS puro, sem build) que documenta câmeras e switches no **NetBox v4.3.6** usando a **API REST** (`/api/...`). Não há scraping: tudo é JSON sobre HTTP com um token de API.
 
 **Projetos relacionados:** este app é o par do
 [zabbix-camera-importer](https://github.com/lucasdaniel2201/zabbix-camera-importer),
@@ -44,7 +44,7 @@ O app é pensado para usuário leigo: login por token, geração de planilha mod
 
 Baixe o `ImportadorCamerasSetup-<versão>.exe` mais recente na página de **Releases** do repositório e execute. A instalação é **por usuário** (não pede administrador), cria atalho no Menu Iniciar e tem desinstalador.
 
-Requisitos: Windows 10/11 x64. Não precisa de Python instalado.
+Requisitos: Windows 10/11 x64 **com o runtime Microsoft Edge WebView2** (já vem no Windows 11 e no Windows 10 atualizado; sem ele, a janela não abre). Não precisa de Python instalado.
 
 A mesma Release traz o **executável portátil** (`ImportadorCameras.exe`), para o caso de não dar para instalar. A escolha entre os dois está em *Instalador e portátil*, mais abaixo.
 
@@ -52,7 +52,7 @@ A mesma Release traz o **executável portátil** (`ImportadorCameras.exe`), para
 
 ```powershell
 pip install -r requirements.txt
-python -m app.main
+python -m app.web_main
 ```
 
 Sem console — e sem ver traceback nem os logs `[netbox]`:
@@ -61,7 +61,7 @@ Sem console — e sem ver traceback nem os logs `[netbox]`:
 pythonw run_app.py
 ```
 
-Dependências: `openpyxl`, `requests`, `PySide6` (`requirements.txt`).
+Dependências: `openpyxl`, `requests`, `pywebview` (`requirements.txt`, com versão fixada). Em desenvolvimento, o WebView2 do sistema renderiza a interface.
 
 Veja também [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) e o [Código de Conduta](CODE_OF_CONDUCT.md).
 
@@ -241,29 +241,29 @@ Quatro decisões que valem ser conhecidas:
 O princípio é simples: **a interface pede, o worker executa.** Nenhuma tela fala com a rede.
 
 ```
-main_window.py  (estado da sessão e roteamento — thread principal)
+app/web/  (casca HTML/CSS/JS: login, páginas, diálogos, toasts)
      |
-     +-- shell.py + pages/  (casca, páginas e diálogos — só apresentação)
-     |        |
-     |        +-- ui/  (tokens, QSS, ícones e componentes reutilizáveis)
-     |
-     |  emite sinais do Qt
+     |  window.pywebview.api.* chama metodos Python; eventos voltam por evaluate_js
      v
-session.py — SessionWorker  (QObject em QThread propria)
+web_api.py — WebApi  (estado da sessão, roteamento de telas, serialização do plano)
+     |
+     |  submete pedidos a uma fila
+     v
+session.py — WebSession em SessionThread dedicada (mesma sessão HTTP)
      |
      v
 netbox_client.py — NetBoxClient  --HTTP/JSON-->  NetBox (/api/...)
 
-update_check.py — UpdateCheckWorker  (thread propria, independente)
+update_check.py — UpdateChecker  (thread propria, independente)
      |
      v
 GitHub Releases API
 ```
 
-- `app/main_window.py` nunca chama a rede: emite sinais do Qt e reage a sinais de volta. Ficou com o estado da sessão, o token e o roteamento entre login, carregamento e a casca.
-- `app/shell.py` é a casca: barra lateral, cabeçalho e `QStackedWidget` com as páginas. As páginas (`app/pages/`) não conhecem a sessão — emitem sinais e a janela decide.
-- `app/ui/` é o design system: `tokens.py` (cores dos dois temas, espaçamento, raios, tipografia), `styles.py` (QSS gerado a partir dos tokens), `icons.py` (ícones desenhados), `components.py`, `table.py`, `nav.py` e `flow.py` (peças compartilhadas pelos diálogos).
-- `app/session.py` tem o `SessionWorker`, um `QObject` movido para uma `QThread` com `moveToThread`. Conexão, descoberta, provisionamento de referências e importação rodam todos nessa thread, e o Qt entrega os resultados por conexão enfileirada — a UI não toca em widget a partir de outra thread.
+- `app/web_api.py` nunca chama a rede diretamente: recebe as chamadas do JS, submete o pedido à thread da sessão e traduz os eventos de volta para a casca web. Ficou com o estado da sessão, o token e o roteamento entre login, carregamento e a casca. Os eventos que nascem antes de o JS sinalizar `api.ready()` ficam numa fila (`EventSink`) e são entregues nessa ordem — `evaluate_js` antes do load falha.
+- `app/web/` é a casca: `index.html` (login, carregamento, barra lateral, cabeçalho, as cinco páginas e os dois diálogos de importação), `styles.css` (tradução dos tokens para variáveis CSS dos temas claro/escuro), `icons.js` (os mesmos desenhos, agora em SVG) e `app.js` (tabelas com busca/ordenação, stepper, toasts e o estado de cada diálogo — espelhando o comportamento que os widgets Qt tinham).
+- `app/ui/tokens.py` continua sendo a fonte única da paleta dos dois temas; `tests/test_web_assets.py` cobra que as variáveis CSS de `app/web/styles.css` sejam exatamente esses valores.
+- `app/session.py` tem o `WebSession`, uma classe pura (sem Qt) dona da única sessão HTTP; a `SessionThread` executa os pedidos um de cada vez, numa fila, e os resultados saem como eventos pelo sink da ponte web. Conexão, descoberta, provisionamento de referências e importação rodam todos nessa thread — nenhum outro código toca no cliente.
 - `app/netbox_client.py` é o cliente REST: paginação, rate limit, esquema de token (`Token`/`Bearer`) e mensagens de erro legíveis.
 - `app/import_plan.py` e `app/link_plan.py` são puros de propósito: transformam a planilha validada em payload sem tocar na rede, o que os torna testáveis offline.
 - `app/provision.py` descobre o ambiente e faz os upserts; `app/reports.py` grava log, JSON e CSV no fim da importação.
@@ -276,7 +276,7 @@ GitHub Releases API
 python -m unittest discover -s tests
 ```
 
-Usam apenas a stdlib (`unittest`) e rodam **sem rede**. Cobrem a leitura e validação da planilha, o plano de importação, o cliente HTTP, o provisionamento, a sessão, a checagem de atualizações, o download do instalador, credenciais, caminhos, o histórico, as preferências e a interface (design system, tabela, fluxo em etapas, toast, spinner, janela). Hoje são 502 testes. Rode antes de alterar a importação, a planilha, os links, a interface ou a checagem de atualizações.
+Usam apenas a stdlib (`unittest`) e rodam **sem rede**. Cobrem a leitura e validação da planilha, o plano de importação, o cliente HTTP, o provisionamento, a sessão, a checagem de atualizações, o download do instalador, credenciais, caminhos, o histórico, as preferências e a ponte web (controlador, fila de eventos e paridade da paleta com o CSS). Rode antes de alterar a importação, a planilha, os links, a interface ou a checagem de atualizações.
 
 O CI roda essa suíte a cada push, em **Windows** (é obrigatório: a distribuição usa a DPAPI do Windows) nas versões 3.12 e 3.14 do Python, e o Ruff separadamente em Linux. A suíte inteira também passa no Linux, onde o app roda a partir do código-fonte. O estado está no badge no topo.
 
@@ -303,7 +303,7 @@ pip install pyinstaller
 python -m PyInstaller --clean --noconfirm ImportadorCameras.spec
 ```
 
-Gera `dist\ImportadorCameras.exe`: arquivo único, sem console, com ícone da marca e metadados de `version_info.txt` (nome, versão, "L&K Tecnologia"). Os assets (logo `lk_white.png`, ícone `app_icon.png/.ico` e a fonte Inter) vão embutidos e são resolvidos por `app/paths.py`.
+Gera `dist\ImportadorCameras.exe`: arquivo único, sem console, com ícone da marca e metadados de `version_info.txt` (nome, versão, "L&K Tecnologia"). Os assets (logo `lk_white.png` e ícone `app_icon.ico` em `app/assets`; a casca web inteira em `app/web`, com a logo e a fonte Inter dentro dela) vão embutidos e são resolvidos por `app/paths.py`. O `.spec` exclui o PySide6 — a interface é pywebview sobre o WebView2 do sistema, então o executável não embute Qt (nem o runtime WebView2: ele é pré-requisito da máquina).
 
 Atenção ao editar o `.spec`: não exclua da stdlib módulos que as dependências usam. `email` (usado por `requests`/`urllib3`) e `xml` (usado por `openpyxl`) já quebraram o executável quando foram excluídos.
 
@@ -318,7 +318,7 @@ A Release publica dois binários. **Use o instalador, salvo se não puder.**
 
 Nos dois casos os relatórios vão para uma pasta `reports\` gravável ao lado do executável; se essa pasta for somente leitura, o app passa a usar `%LOCALAPPDATA%\ImportadorNetBox`.
 
-Para **gerar** os dois, requer o [Inno Setup 6](https://jrsoftware.org/isdl.php) — o executável vem do PyInstaller, acima:
+Para **gerar** os dois, requer o [Inno Setup](https://jrsoftware.org/isdl.php) (6 ou 7) — o executável vem do PyInstaller, acima:
 
 ```powershell
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" instalador.iss
@@ -353,6 +353,8 @@ Resolvido por `app/paths.py`.
 
 ## Limitações conhecidas
 
+- **Runtime WebView2 é pré-requisito:** a interface é pywebview sobre o WebView2 do sistema (Windows 11 e Windows 10 atualizado já o trazem). Sem o runtime, a janela não abre — instale o Evergreen Bootstrapper da Microsoft. O `.exe` portátil continua funcionando sem instalação do app, mas não dispensa esse runtime.
+- **Arrastar arquivo para a área de soltar:** o WebView2 não expõe ao JS o caminho local do arquivo arrastado, então soltar a planilha na área de origem abre o seletor de arquivos nativo (o mesmo do botão "Escolher planilha") em vez de ler o arquivo direto.
 - **MAC em interface de template**: quando o device-type já cria a interface do device por template, atualizar o MAC pode falhar com um erro de validação do NetBox (`poe_type` sem `poe_mode`). É limitação do NetBox, não do app: o passo vira aviso no relatório e não impede a criação do IP.
 
 ## Status
@@ -368,7 +370,7 @@ Resolvido por `app/paths.py`.
 | Caminho | Função |
 | --- | --- |
 | `run_app.py` | Ponto de entrada do executável (usado pelo PyInstaller) e do `pythonw run_app.py`. |
-| `requirements.txt` | Dependências Python, com versão fixada (`openpyxl`, `requests`, `PySide6`). |
+| `requirements.txt` | Dependências Python, com versão fixada (`openpyxl`, `requests`, `pywebview`). |
 | `requirements-dev.txt` | Dependência de desenvolvimento (`ruff`). |
 | `pyproject.toml` | Configuração do Ruff (lint). |
 | `ImportadorCameras.spec` | Configuração do build do PyInstaller. |
@@ -378,9 +380,9 @@ Resolvido por `app/paths.py`.
 | `CHANGELOG.md` | Histórico de mudanças por versão. |
 | `README.md` | Este arquivo. |
 | `app/` | Código do aplicativo (módulos abaixo). |
-| `app/assets/` | Identidade visual: logo `lk_white.png`, ícone `app_icon.png/.ico` e fonte Inter (`assets/fonts/`). |
+| `app/assets/` | Identidade do build/instalador: logo `lk_white.png` e ícone `app_icon.ico`. A logo e a fonte Inter da interface ficam em `app/web/assets/`. |
 | `tests/` | Testes automatizados (`unittest`), rodam sem rede. |
-| `tools/screenshots.py` | Utilitário de desenvolvimento que gera as telas deste README sem abrir janela. |
+| `tools/screenshots.py` | Utilitário de desenvolvimento que gera as telas deste README abrindo a janela real (precisa de display). |
 | `tools/rodar_linux.sh` | Roda o app (ou a suíte, com `--testes`) no Linux a partir do código-fonte. |
 | `docs/screenshots/` | As imagens usadas neste README. |
 | `reports/` | Relatórios gerados a cada importação (não versionado). |
@@ -389,45 +391,37 @@ Módulos de `app/`:
 
 | Módulo | Função |
 | --- | --- |
-| `app/main.py` | Ponto de entrada: QApplication, fonte Inter, tema salvo e janela principal; falhas sem console vão para `app_error.log`. |
-| `app/main_window.py` | Estado da sessão e roteamento entre login, carregamento e a casca; gera o modelo e abre a importação. |
-| `app/shell.py` | Casca da aplicação: barra lateral, cabeçalho e `QStackedWidget` com as páginas. |
-| `app/session.py` | `SessionWorker`: thread única que detém a sessão HTTP; conecta, descobre o ambiente, provisiona referências, executa a importação e grava os relatórios. |
+| `app/web_main.py` | Ponto de entrada: janela pywebview (1280x880, mínima 960x600), tema salvo; falhas sem console vão para `app_error.log`. |
+| `app/web_api.py` | Controlador da ponte web: estado da sessão, token, temas, abertura de arquivos/modelos e serialização de snapshot, planos e resumos para o JS. |
+| `app/web/` | Casca web (HTML/CSS/JS puro): login, carregamento, barra lateral, cabeçalho, as cinco páginas, os diálogos de importação de câmeras e de links, toasts e modais de confirmação/alerta. |
+| `app/session.py` | `WebSession` + `SessionThread`: thread única que detém a sessão HTTP; conecta, descobre o ambiente, provisiona referências, executa a importação e grava os relatórios. Emite eventos por callback (sem Qt). |
 | `app/netbox_client.py` | Cliente REST: paginação, rate limit, esquema de token `Token`/`Bearer` e mensagens de erro legíveis. |
 | `app/provision.py` | Descoberta do ambiente (snapshot), criação de referências e upserts de device, interface, IP e `primary_ip4`. |
 | `app/import_plan.py` | Plano de importação: planilha validada → payload por device; resolve referências e custom fields. Não fala com a rede (testável offline). |
 | `app/link_sheet.py` | Leitura e validação da planilha de links IP (CIDR, IP dentro do bloco, duplicidades) e geração do modelo com listas suspensas. |
 | `app/link_plan.py` | Plano de links: planilha validada → prefixos e IP do link, com o escopo no formato da instância. Não fala com a rede. |
 | `app/spreadsheet.py` | Leitura e validação de `.xlsx`/`.csv` e geração do modelo com listas suspensas de Site e Papel. |
-| `app/import_dialog.py` | Diálogo de câmeras em quatro etapas: origem, revisão, envio e resumo. |
-| `app/link_dialog.py` | O mesmo fluxo para links IP, sem criação de referências. |
 | `app/reports.py` | Grava log, JSON e CSV em `reports/`. |
 | `app/history.py` | Lê os relatórios JSON para a página de Histórico (tolerante a arquivo corrompido). |
 | `app/credentials.py` | Guarda o token cifrado com o DPAPI do Windows (`token.dat`). |
 | `app/preferences.py` | Preferências locais pequenas (`preferences.json`), hoje só o tema. |
 | `app/config.py` | Configuração fixa do deployment: URL do NetBox e `CUSTOM_FIELDS`. |
 | `app/paths.py` | Caminhos no código-fonte e no `.exe` (assets embutidos, pastas graváveis). |
-| `app/theme.py` | Paleta ativa, QSS e troca de tema em tempo de execução. |
-| `app/loading.py` | Spinner da tela de carregamento (desenhado com QPainter). |
-| `app/toast.py` | Notificações não invasivas no canto superior direito, no tema ativo. |
+| `app/theme.py` | Paleta ativa (de `app/ui/tokens.py`) e troca de tema; a casca web consome os mesmos tokens como variáveis CSS. |
 | `app/version.py` | Versão do aplicativo em Python (`__version__`), usada na checagem de atualizações. |
 | `app/updater.py` | Comparação de versões (`parse_version`, `ha_atualizacao`) e leitura da última Release no GitHub. Não fala com a interface (testável offline). |
-| `app/update_check.py` | `UpdateCheckWorker`: roda a checagem em thread própria e avisa por sinal. Falha silenciosa sem internet. |
-| `app/update_download.py` | `UpdateDownloadWorker`: baixa o instalador em streaming, com progresso, e o abre. Valida que a URL é HTTPS e de um host do GitHub antes de baixar. |
+| `app/update_check.py` | `UpdateChecker`: roda a checagem em thread própria e avisa por callback. Falha silenciosa sem internet. |
+| `app/update_download.py` | `UpdateDownloader`: baixa o instalador em streaming, com progresso, e agenda a instalação para depois que o app fecha. Valida que a URL é HTTPS e de um host do GitHub antes de baixar. |
 
-Pacotes novos da camada de apresentação:
+A camada de apresentação web:
 
 | Caminho | Função |
 | --- | --- |
-| `app/ui/tokens.py` | Cores dos temas escuro e claro, escala de espaçamento, raios e tipografia. |
-| `app/ui/styles.py` | Folha de estilos única, gerada a partir dos tokens. |
-| `app/ui/icons.py` | Ícones desenhados com QPainter, um só estilo, prontos para HiDPI e para os dois temas. |
-| `app/ui/components.py` | Card, badge, banner, botão com ícone, campo de busca, stepper, estado vazio e página rolável. |
-| `app/ui/table.py` | Tabela com busca, ordenação, contagem e coluna de situação em pílula. |
-| `app/ui/nav.py` | Barra lateral, cabeçalho, avatar e estado da conexão. |
-| `app/ui/flow.py` | Peças comuns aos diálogos: área de arrastar, cabeçalho com etapas e resumo. |
-| `app/ui/motion.py` | Transição suave na troca de página. |
-| `app/pages/` | Login, carregamento, visão geral, importação, links, histórico e configurações. |
+| `app/web/index.html` | Login, carregamento, casca (barra lateral/cabeçalho), as cinco páginas e os dois diálogos de importação. |
+| `app/web/styles.css` | Folha de estilos: variáveis CSS dos dois temas (iguais a `app/ui/tokens.py`, cobrado por teste) e os componentes visuais. |
+| `app/web/app.js` | Tabelas (busca, ordenação, pílula de situação), stepper, toasts, modais e o estado de cada tela/diálogo. |
+| `app/web/icons.js` | Ícones SVG no mesmo traço dos desenhos anteriores, coloridos por `currentColor`. |
+| `app/web/assets/` | Logo e fonte Inter que a casca carrega (o servidor local do pywebview só serve arquivos dentro de `app/web/`). |
 
 ## Controle de versão
 
